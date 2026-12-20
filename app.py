@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import streamlit as st
 
 from rag.chunking import STRATEGY_DESCRIPTIONS, compare_strategies
@@ -132,9 +133,13 @@ def sanitize_eval_rows(rows) -> list[dict]:
 
 
 def parse_eval_json_cases(raw_json: str) -> list[dict[str, str]]:
+    if len(raw_json) > 200_000:
+        raise ValueError("Evaluation JSON payload exceeds 200,000 characters.")
     parsed = json.loads(raw_json)
     if not isinstance(parsed, list) or not parsed:
         raise ValueError("JSON must be a non-empty array of evaluation case objects.")
+    if len(parsed) > 200:
+        raise ValueError("Evaluation JSON supports at most 200 cases per batch.")
     rows: list[dict[str, str]] = []
     for idx, item in enumerate(parsed, 1):
         if not isinstance(item, dict):
@@ -994,12 +999,30 @@ elif mode == "🔬 Retrieval Lab":
                     try:
                         shared_bm25 = BM25Index(store)
                         eff_eval_alpha = float(eval_alpha) if can_embed else 0.0
+
+                        # Cache query embeddings across pipelines so each unique query is embedded once.
+                        class _CachedEvalClient:
+                            def __init__(self, inner):
+                                self._inner = inner
+                                self._cache: dict[tuple[str, str], object] = {}
+
+                            def embed(self, texts: list[str], task_type: str = "RETRIEVAL_QUERY", progress=None):
+                                if self._inner is None or not texts:
+                                    return np.zeros((0, BASE.embed_dim), dtype=np.float32)
+                                missing = list(dict.fromkeys(t for t in texts if (task_type, t) not in self._cache))
+                                if missing:
+                                    vecs = self._inner.embed(missing, task_type=task_type, progress=progress)
+                                    for text_item, vec in zip(missing, vecs):
+                                        self._cache[(task_type, text_item)] = vec
+                                return np.vstack([self._cache[(task_type, t)] for t in texts])
+
+                        cached_eval_client = _CachedEvalClient(lab_embed_client) if lab_embed_client is not None else None
                         eval_results: list[dict] = []
                         for pname in eval_pipelines:
                             retriever = create_retriever(
                                 pname,
                                 store,
-                                lab_embed_client,
+                                cached_eval_client,
                                 cfg,
                                 bm25_index=shared_bm25,
                             )

@@ -127,32 +127,19 @@ def _resolve_client_and_compare_config(
         if args.min_score is not None:
             compare_kwargs["min_score"] = args.min_score
 
-        if llm_needed_for_retrieval:
+        if llm_needed_for_retrieval and not has_embed:
+            gen_client = _GenerationOnlyClient(create_client(settings), settings.embed_dim)
+        elif llm_needed_for_retrieval:
             gen_client = create_client(settings)
-            if has_embed:
-                if args.alpha is not None:
-                    compare_kwargs["alpha"] = args.alpha
-                compare_pipelines = [active_pipeline] if args.pipeline is not None else None
-                return gen_client, compare_pipelines, compare_kwargs
-
-            if args.alpha is not None and args.alpha > 0.0:
-                raise ValueError("Using --alpha > 0.0 requires an embedding API key.")
-            if args.pipeline is not None:
-                if active_pipeline == "dense" or (active_pipeline in ("hybrid", "mmr") and eff_alpha > 0.0):
-                    raise ValueError(
-                        f"Pipeline '{active_pipeline}' requires an embedding API key (or --alpha 0.0)."
-                    )
-                compare_pipelines = [active_pipeline]
-            else:
-                compare_pipelines = ["sparse", "rerank", "multi_query"]
-            compare_kwargs["alpha"] = 0.0
-            return _GenerationOnlyClient(gen_client, settings.embed_dim), compare_pipelines, compare_kwargs
+        else:
+            gen_client = None
 
         if has_embed:
             if args.alpha is not None:
                 compare_kwargs["alpha"] = args.alpha
             compare_pipelines = [active_pipeline] if args.pipeline is not None else None
-            return _create_embed_client(settings), compare_pipelines, compare_kwargs
+            resolved_client = gen_client if gen_client is not None else _create_embed_client(settings)
+            return resolved_client, compare_pipelines, compare_kwargs
 
         if args.alpha is not None and args.alpha > 0.0:
             raise ValueError("Using --alpha > 0.0 requires an embedding API key.")
@@ -165,7 +152,7 @@ def _resolve_client_and_compare_config(
         else:
             compare_pipelines = ["sparse", "rerank", "multi_query"]
         compare_kwargs["alpha"] = 0.0
-        return None, compare_pipelines, compare_kwargs
+        return gen_client, compare_pipelines, compare_kwargs
 
     if not args.retrieve_only:
         gen_client = create_client(settings)

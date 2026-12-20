@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Sequence
 
 import faiss
 import numpy as np
@@ -32,6 +32,7 @@ class Chunk:
     chunk_idx: int
     page: Optional[int]
     text: str
+    chunk_strategy: str = "semantic"
 
 
 class VectorStore:
@@ -257,13 +258,70 @@ class VectorStore:
                 batch_ids = clean_ids[start : start + _SQLITE_BIND_LIMIT]
                 q = ",".join("?" * len(batch_ids))
                 rows = self.conn.execute(
-                    f"""SELECT c.id, c.doc_id, d.name, c.chunk_idx, c.page, c.text
+                    f"""SELECT c.id, c.doc_id, d.name, c.chunk_idx, c.page, c.text, d.chunk_strategy
                         FROM chunks c JOIN documents d ON d.doc_id = c.doc_id WHERE c.id IN ({q})""",
                     batch_ids,
                 ).fetchall()
                 for r in rows:
-                    out[r["id"]] = Chunk(r["id"], r["doc_id"], r["name"], r["chunk_idx"], r["page"], r["text"])
+                    out[r["id"]] = Chunk(
+                        r["id"],
+                        r["doc_id"],
+                        r["name"],
+                        r["chunk_idx"],
+                        r["page"],
+                        r["text"],
+                        r["chunk_strategy"],
+                    )
         return out
+
+    def get_embeddings(self, ids: list[int]) -> dict[int, np.ndarray]:
+        """Fetch stored float32 embeddings from SQLite for chunk IDs (used by MMR)."""
+        if not ids:
+            return {}
+        clean_ids = [int(i) for i in ids]
+        out: dict[int, np.ndarray] = {}
+        with self.lock:
+            for start in range(0, len(clean_ids), _SQLITE_BIND_LIMIT):
+                batch_ids = clean_ids[start : start + _SQLITE_BIND_LIMIT]
+                q = ",".join("?" * len(batch_ids))
+                rows = self.conn.execute(
+                    f"SELECT id, embedding FROM chunks WHERE id IN ({q})",
+                    batch_ids,
+                ).fetchall()
+                for r in rows:
+                    out[r["id"]] = np.frombuffer(r["embedding"], dtype=np.float32).copy()
+        return out
+
+    def filter_chunk_ids(
+        self,
+        *,
+        doc_names: Optional[Sequence[str]] = None,
+        strategies: Optional[Sequence[str]] = None,
+    ) -> Optional[set[int]]:
+        """Return matching chunk IDs for metadata filters, or None when no filter is active."""
+        clauses: list[str] = []
+        params: list[str] = []
+        if doc_names:
+            clean_docs = [d for d in doc_names if d]
+            if not clean_docs:
+                return set()
+            clauses.append(f"d.name IN ({','.join('?' * len(clean_docs))})")
+            params.extend(clean_docs)
+        if strategies:
+            clean_strats = [s.strip().lower() for s in strategies if s and s.strip()]
+            if not clean_strats:
+                return set()
+            clauses.append(f"d.chunk_strategy IN ({','.join('?' * len(clean_strats))})")
+            params.extend(clean_strats)
+        if not clauses:
+            return None
+        where_sql = " AND ".join(clauses)
+        with self.lock:
+            rows = self.conn.execute(
+                f"SELECT c.id FROM chunks c JOIN documents d ON d.doc_id = c.doc_id WHERE {where_sql}",
+                params,
+            ).fetchall()
+        return {int(r[0]) for r in rows}
 
     def all_texts(self) -> list[tuple[int, str]]:
         with self.lock:

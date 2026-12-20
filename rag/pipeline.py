@@ -10,7 +10,15 @@ from typing import Callable, Iterator, Optional, Sequence
 from .chunking import ChunkStats, chunk_stats, compare_strategies, create_chunker
 from .config import Settings
 from .loaders import load_file
-from .retrieval import Hit, HybridRetriever
+from .retrieval import (
+    BM25Index,
+    BaseRetriever,
+    Hit,
+    HybridRetriever,
+    RetrievalComparison,
+    compare_retrievers,
+    create_retriever,
+)
 from .store import VectorStore
 
 ProgressFn = Callable[[str, float], None]
@@ -287,13 +295,40 @@ SYSTEM_PROMPT = (
 
 
 class RAGPipeline:
-    def __init__(self, store: VectorStore, client, settings: Settings):
+    def __init__(
+        self,
+        store: VectorStore,
+        client,
+        settings: Settings,
+        *,
+        pipeline: Optional[str] = None,
+    ):
         self.store, self.client, self.s = store, client, settings
-        self.retriever = HybridRetriever(store, client, settings)
+        self._bm25_index = BM25Index(store)
+        self._retrievers: dict[str, BaseRetriever] = {}
+        self.default_pipeline = (pipeline or settings.retrieval_pipeline).strip().lower()
+        self.retriever = HybridRetriever(store, client, settings, bm25_index=self._bm25_index)
+        self._retrievers["hybrid"] = self.retriever
+
+    def get_retriever(self, pipeline: Optional[str] = None, **overrides) -> BaseRetriever:
+        key = (pipeline or self.default_pipeline).strip().lower()
+        if not overrides and key in self._retrievers:
+            return self._retrievers[key]
+        inst = create_retriever(
+            key,
+            self.store,
+            self.client,
+            self.s,
+            bm25_index=self._bm25_index,
+            **overrides,
+        )
+        if not overrides:
+            self._retrievers[key] = inst
+        return inst
 
     def condense_question(self, question: str, history: list[dict]) -> str:
         """Rewrite a follow-up into a standalone question (costs one extra LLM call)."""
-        if not history:
+        if not history or self.client is None:
             return question
         convo = "\n".join(f"{m['role'].capitalize()}: {m['content'][:600]}" for m in history[-6:])
         prompt = (
@@ -306,8 +341,26 @@ class RAGPipeline:
         except Exception:
             return question
 
-    def retrieve(self, query: str, **kwargs) -> list[Hit]:
-        return self.retriever.retrieve(query, **kwargs)
+    def retrieve(self, query: str, *, pipeline: Optional[str] = None, **kwargs) -> list[Hit]:
+        return self.get_retriever(pipeline).retrieve(query, **kwargs)
+
+    def compare_retrieval(
+        self,
+        query: str,
+        *,
+        pipelines: Optional[Sequence[str]] = None,
+        top_k: Optional[int] = None,
+        **kwargs,
+    ) -> dict[str, RetrievalComparison]:
+        return compare_retrievers(
+            query,
+            self.store,
+            self.client,
+            settings=self.s,
+            pipelines=pipelines,
+            top_k=top_k,
+            **kwargs,
+        )
 
     @staticmethod
     def build_prompt(question: str, hits: list[Hit], history: Optional[list[dict]] = None) -> str:

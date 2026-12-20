@@ -50,11 +50,15 @@ class Settings:
     overlap_sentences: int = 1
 
     # --- Retrieval ---
+    retrieval_pipeline: str = "hybrid"  # "hybrid" | "dense" | "sparse" | "mmr" | "rerank" | "multi_query"
     top_k: int = 5
     fusion: str = "rrf"        # "rrf" | "weighted"
     alpha: float = 0.5         # 1.0 = dense only, 0.0 = BM25 only
     rrf_k: int = 60
     candidate_multiplier: int = 4
+    mmr_lambda: float = 0.65
+    multi_query_count: int = 3
+    max_query_chars: int = 2000
 
     @property
     def index_dir(self) -> Path:
@@ -111,4 +115,13 @@ class Settings:
             min_chunk_chars=int(os.getenv("MIN_CHUNK_CHARS") or cls.min_chunk_chars),
             max_chunk_chars=int(os.getenv("MAX_CHUNK_CHARS") or cls.max_chunk_chars),
             overlap_sentences=int(os.getenv("OVERLAP_SENTENCES") or cls.overlap_sentences),
+            retrieval_pipeline=(os.getenv("RETRIEVAL_PIPELINE") or cls.retrieval_pipeline).strip().lower(),
+            top_k=int(os.getenv("TOP_K") or cls.top_k),
+            fusion=(os.getenv("FUSION") or cls.fusion).strip().lower(),
+            alpha=float(os.getenv("ALPHA") or cls.alpha),
+            rrf_k=int(os.getenv("RRF_K") or cls.rrf_k),
+            candidate_multiplier=int(os.getenv("CANDIDATE_MULTIPLIER") or cls.candidate_multiplier),
+            mmr_lambda=float(os.getenv("MMR_LAMBDA") or cls.mmr_lambda),
+            multi_query_count=int(os.getenv("MULTI_QUERY_COUNT") or cls.multi_query_count),
+            max_query_chars=int(os.getenv("MAX_QUERY_CHARS") or cls.max_query_chars),
         )
